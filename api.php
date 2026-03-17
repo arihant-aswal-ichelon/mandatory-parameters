@@ -75,6 +75,59 @@ function buildOutputBlock(array $checkedCols, array $labelMap): array
     ];
 }
 
+/**
+ * Process a single sheet type and return results
+ */
+function processSheet(string $sheetName, string $clientName, string $clientUrl, array $processFileMap, array $labelMaps): ?array
+{
+    $processFile = $processFileMap[$sheetName] ?? null;
+    if (!$processFile || !is_file($processFile)) {
+        return null;
+    }
+
+    $_POST['client_name'] = $clientName;
+    $_POST['client_url']  = $clientUrl;
+
+    ob_start();
+    require $processFile;
+    $raw = ob_get_clean();
+
+    $data = json_decode($raw, true);
+
+    if (!$data || !isset($data['success']) || !$data['success']) {
+        return null;
+    }
+
+    $labelMap    = $labelMaps[$sheetName] ?? [];
+    $checkedCols = $data['checked_cols'] ?? [];
+
+    $checked   = [];
+    $unchecked = [];
+
+    foreach ($labelMap as $internalKey => $displayLabel) {
+        $col = $checkedCols[$internalKey] ?? null;
+        if ($col === null) continue;
+        
+        $isSkipped = !empty($col['skip']);
+        $isPassed  = $isSkipped ? false : (bool) $col['pass'];
+        
+        if ($isPassed) {
+            $checked[] = $displayLabel;
+        } else {
+            $unchecked[] = $displayLabel;
+        }
+    }
+
+    return [
+        'sheet'      => $sheetName,
+        'row_index'  => $data['row_index'] ?? null,
+        'checked'    => $checked,
+        'unchecked'  => $unchecked,
+        'total_checked' => count($checked),
+        'total_unchecked' => count($unchecked),
+    ];
+}
+
 // ── Optional API-key auth ─────────────────────────────────────────────────────
 $requiredKey = (string) env('API_KEY', '');
 if ($requiredKey !== '') {
@@ -93,11 +146,11 @@ if ($requiredKey !== '') {
 $clientName = apiInput('client_name');
 $clientUrl  = apiInput('client_url') ?: apiInput('domain');
 $sheetName  = apiInput('sheet_name');
+$sheetSelect = filter_var(apiInput('sheet_select', 'false'), FILTER_VALIDATE_BOOLEAN);
 $fetchOld   = filter_var(apiInput('old', 'false'), FILTER_VALIDATE_BOOLEAN);
 
 if ($clientName === '') apiError(400, 'Missing required parameter: client_name');
 if ($clientUrl  === '') apiError(400, 'Missing required parameter: client_url (or domain)');
-if ($sheetName  === '') apiError(400, 'Missing required parameter: sheet_name');
 
 // ── Sheet resolution ──────────────────────────────────────────────────────────
 $sheetWebsite = (string) env('SHEET_NAME_WEBSITE', 'Website');
@@ -115,6 +168,107 @@ $sheetAliases = [
     'lp'                      => $sheetLp,
     'landingpage'             => $sheetLp,
 ];
+
+// Check for sheet_select parameter
+if ($sheetSelect && $sheetName === '') {
+    // Execute all sheets
+    $allSheets = [$sheetWebsite, $sheetBlog, $sheetLp];
+    
+    $processFileMap = [
+        $sheetWebsite => __DIR__ . '/process.php',
+        $sheetBlog    => __DIR__ . '/process_blog.php',
+        $sheetLp      => __DIR__ . '/process_lp.php',
+    ];
+    
+    $labelMaps = [
+        $sheetWebsite => [
+            'url_no_www'        => 'Url (no multiple urls, open with www.)',
+            'website_speed'     => 'Website Speed (70)',
+            'footer_quicklinks' => 'Footer (Quicklinks section to be made)',
+            'fav_icon'          => 'Fav icon & site name should be in site',
+            'testimonials'      => 'Testimonials on home page',
+            'service_page'      => 'Service page Posted Date',
+            'blog_section'      => 'Blog Section in Home',
+            'images'            => 'Image (alt tag, webp, resolution, compressed, area defined for image)',
+            'social_media'      => 'Social Media Links',
+            'mobile_responsive' => 'Mobile Responsive',
+            'address'           => 'Address (before adding to be verified by SEO)',
+            'no_ext_link'       => 'No External Link in Footer (if denied by client then add no follow link)',
+            'table_responsive'  => 'Table Responsive',
+            'content_justified' => 'Content Justified (Text Justified)',
+            'cta'               => 'CTA',
+            'form'              => 'Form (Define Class, Id or Make a Thank you Page)',
+            'ga_gtm_og'         => 'GA, GTM, OG Tags',
+            'using_theme'       => 'Using Theme (Remove Page, Remove Image, Remove Category)',
+            'plugins'           => 'Add Plugin (RankMath, Yoast SEO, Elementor, Classic Editor, Table of Content, No Follow External)',
+        ],
+        $sheetBlog => [
+            'menu_silo'       => 'Menu & URL SILO',
+            'blog_img_scroll' => 'Blog Image Visible in One Scroll',
+            'medical_review'  => 'Medical Review & Author Section in Blog',
+            'date_comment'    => 'Date Posted & Comment Section in Blog',
+            'blog_sidebar'    => 'Blog Sidebar (Freeze – SEO, Category, Form)',
+            'blog_cta'        => 'CTA in Blog (>1 – Call & WhatsApp)',
+            'blog_form'       => 'Form in Blog (Class/ID/Thank You Page, Scroll Popup, Sidebar Freeze)',
+            'blog_pagination' => 'Blog HomePage – Pagination is Must',
+            'blog_plugins'    => 'Plugins (RankMath/Yoast, Classic Editor, TOC, No-Follow External)',
+        ],
+        $sheetLp => [
+            'gtm'            => 'GTM',
+            'forms'          => 'Forms',
+            'calls_whatsapp' => 'Calls / WhatsApp',
+            'doctor_profile' => 'Doctor/Clinic Profile (Services, Experience, No of surgeries, No of Happy Patients)',
+            'service_page'   => 'IF Service Page (Include Doctor Profile Section)',
+            'testimonials'   => 'Testimonial / Videos',
+            'faqs'           => 'FAQs',
+            'content'        => 'Content (Speciality + Location in Heading)',
+            'mobile_speed'   => 'Minimum Mobile Speed 70',
+        ],
+    ];
+    
+    $results = [];
+    $totalChecked = 0;
+    $totalUnchecked = 0;
+    
+    foreach ($allSheets as $sheet) {
+        $result = processSheet($sheet, $clientName, $clientUrl, $processFileMap, $labelMaps);
+        if ($result) {
+            $totalChecked += $result['total_checked'];
+            $totalUnchecked += $result['total_unchecked'];
+            $results[$sheet] = [
+                'row_index' => $result['row_index'],
+                'checked' => $result['checked'],
+                'unchecked' => $result['unchecked'],
+                'total_checked' => $result['total_checked'],
+                'total_unchecked' => $result['total_unchecked']
+            ];
+        }
+    }
+    
+    if (empty($results)) {
+        apiError(500, 'No sheets could be processed successfully');
+    }
+    
+    $output = [
+        'success'    => true,
+        'message'    => 'All sheets processed successfully',
+        'client'     => $clientName,
+        'websiteUrl' => $clientUrl,
+        'total_sheets_processed' => count($results),
+        'total_checked_items' => $totalChecked,
+        'total_unchecked_items' => $totalUnchecked,
+        'results'    => $results,
+    ];
+    
+    ob_clean();
+    echo json_encode($output, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+    exit;
+}
+
+// Regular flow - require sheet_name for non-select mode
+if ($sheetName === '') {
+    apiError(400, 'Missing required parameter: sheet_name (or set sheet_select=true to process all sheets)');
+}
 
 $canonicalSheet = $sheetAliases[strtolower($sheetName)] ?? null;
 if ($canonicalSheet === null) {
@@ -302,7 +456,7 @@ if ($fetchOld) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// MODE: old=false (default)  →  run full SEO check pipeline
+// MODE: old=false (default)  →  run full SEO check pipeline for single sheet
 // ─────────────────────────────────────────────────────────────────────────────
 $_POST['client_name'] = $clientName;
 $_POST['client_url']  = $clientUrl;
